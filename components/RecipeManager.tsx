@@ -16,11 +16,11 @@ const RecipeManager: React.FC<RecipeManagerProps> = ({ menu, inventory, onSale }
           <div className="bg-slate-900 p-4 text-white">
             <div className="flex justify-between items-center">
               <h3 className="text-lg font-bold">{dish.name}</h3>
-              <span className="text-emerald-400 font-bold">${dish.price}</span>
+              <span className="text-emerald-400 font-bold">Rs. {dish.price}</span>
             </div>
           </div>
           <div className="p-4">
-            <h4 className="text-xs font-bold uppercase text-slate-400 mb-3 tracking-wider">Ingredients</h4>
+            <h4 className="text-xs font-bold uppercase text-slate-400 mb-3 tracking-wider">Ingredients per Serving</h4>
             <div className="space-y-3 mb-6">
               {dish.ingredients.map(ing => {
                 const item = inventory.find(i => i.id === ing.itemId);
@@ -37,14 +37,14 @@ const RecipeManager: React.FC<RecipeManagerProps> = ({ menu, inventory, onSale }
               className="w-full bg-slate-100 hover:bg-emerald-600 hover:text-white text-slate-700 font-bold py-2.5 rounded-lg transition-all flex items-center justify-center space-x-2"
             >
               <i className="fas fa-cash-register"></i>
-              <span>Process Sale</span>
+              <span>Go to Billing</span>
             </button>
           </div>
         </div>
       ))}
       <div className="bg-slate-50 rounded-xl border-2 border-dashed border-slate-200 flex flex-col items-center justify-center p-8 text-slate-400 hover:text-slate-600 hover:border-slate-300 transition-all cursor-pointer">
         <i className="fas fa-plus-circle fa-2x mb-2"></i>
-        <span className="font-semibold">Add Menu Item</span>
+        <span className="font-semibold">Custom Dish</span>
       </div>
     </div>
   );

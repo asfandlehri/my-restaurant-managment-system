@@ -1,191 +1,218 @@
 
-import React, { useState, useCallback } from 'react';
-import { InventoryItem, MenuItem, Transaction, User, UserRole, Category } from './types';
+import React, { useState, useCallback, useEffect } from 'react';
+import { InventoryItem, MenuItem, Transaction, User, UserRole, Sale } from './types';
 import { INITIAL_INVENTORY, INITIAL_MENU } from './constants';
 import Dashboard from './components/Dashboard';
 import InventoryList from './components/InventoryList';
 import RecipeManager from './components/RecipeManager';
+import BillingSystem from './components/BillingSystem';
 import Login from './components/Login';
+import { supabase } from './supabase';
 
 const App: React.FC = () => {
   const [currentUser, setCurrentUser] = useState<User | null>(null);
-  const [inventory, setInventory] = useState<InventoryItem[]>(INITIAL_INVENTORY);
+  const [inventory, setInventory] = useState<InventoryItem[]>([]);
   const [menu] = useState<MenuItem[]>(INITIAL_MENU);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'inventory' | 'recipes' | 'reports'>('dashboard');
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'inventory' | 'billing' | 'recipes'>('dashboard');
+  const [isLoading, setIsLoading] = useState(true);
+  const [dbError, setDbError] = useState<string | null>(null);
+  const [isMissingTables, setIsMissingTables] = useState(false);
 
-  const handleUpdateStock = useCallback((itemId: string, delta: number, reason: string) => {
-    setInventory(prev => prev.map(item => {
-      if (item.id === itemId) {
-        return { ...item, currentStock: Math.max(0, item.currentStock + delta) };
+  const fetchData = async () => {
+    setIsLoading(true);
+    setDbError(null);
+    setIsMissingTables(false);
+    
+    try {
+      const { data: invData, error: invError } = await supabase
+        .from('inventory')
+        .select('*')
+        .order('name', { ascending: true });
+      
+      if (invError) {
+        if (invError.code === '42P01' || invError.code === 'PGRST205') {
+          setIsMissingTables(true);
+        }
+        throw invError;
       }
-      return item;
-    }));
+      setInventory(invData || []);
 
-    const newTransaction: Transaction = {
-      id: `t-${Date.now()}`,
+      const { data: transData, error: transError } = await supabase
+        .from('transactions')
+        .select('*')
+        .order('date', { ascending: false })
+        .limit(50);
+
+      if (!transError) setTransactions(transData || []);
+    } catch (err: any) {
+      if (!isMissingTables) setInventory(INITIAL_INVENTORY);
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (currentUser) fetchData();
+  }, [currentUser]);
+
+  const handleUpdateStock = useCallback(async (itemId: string, delta: number, reason: string) => {
+    const item = inventory.find(i => i.id === itemId);
+    if (!item) return;
+
+    const newStock = Math.max(0, item.currentStock + delta);
+
+    const { error: invError } = await supabase
+      .from('inventory')
+      .update({ currentStock: newStock })
+      .eq('id', itemId);
+
+    if (invError) {
+      alert("Error updating stock: " + invError.message);
+      return;
+    }
+
+    const newTransaction = {
       itemId,
       quantity: Math.abs(delta),
       type: delta > 0 ? 'IN' : 'OUT',
-      reason: reason as any,
-      date: new Date().toISOString().split('T')[0],
+      reason: reason,
+      date: new Date().toISOString(),
     };
 
-    setTransactions(prev => [newTransaction, ...prev]);
-  }, []);
+    await supabase.from('transactions').insert([newTransaction]);
+    fetchData();
+  }, [inventory]);
 
-  const handleAddItem = (partialItem: Partial<InventoryItem>) => {
-    const newItem: InventoryItem = {
-      id: `item-${Date.now()}`,
-      name: partialItem.name || 'New Item',
-      category: partialItem.category || Category.DRY_GOODS,
-      unit: partialItem.unit || 'kg' as any,
-      purchasePrice: partialItem.purchasePrice || 0,
-      minStockLevel: partialItem.minStockLevel || 10,
-      currentStock: partialItem.currentStock || 0,
-      supplierId: partialItem.supplierId || 'sup1',
-      ...partialItem
-    };
-    setInventory(prev => [...prev, newItem]);
+  const handleAddItem = async (partialItem: Partial<InventoryItem>) => {
+    const { error } = await supabase
+      .from('inventory')
+      .insert([{
+        name: partialItem.name,
+        category: partialItem.category,
+        unit: partialItem.unit,
+        purchasePrice: partialItem.purchasePrice,
+        minStockLevel: partialItem.minStockLevel,
+        currentStock: partialItem.currentStock,
+        supplierId: partialItem.supplierId || 'sup1'
+      }]);
+
+    if (error) {
+      alert("Error adding item to database: " + error.message);
+    } else {
+      fetchData();
+    }
   };
 
-  const handleSale = (menuItem: MenuItem) => {
-    menuItem.ingredients.forEach(ingredient => {
-      handleUpdateStock(ingredient.itemId, -ingredient.quantity, 'Sale');
-    });
-    alert(`Order Processed: ${menuItem.name}`);
+  const handleCompleteSale = async (sale: Sale) => {
+    for (const saleItem of sale.items) {
+      const menuItem = menu.find(m => m.id === saleItem.menuItemId);
+      if (menuItem) {
+        for (const ingredient of menuItem.ingredients) {
+          const totalQty = ingredient.quantity * saleItem.quantity;
+          await handleUpdateStock(ingredient.itemId, -totalQty, 'Sale');
+        }
+      }
+    }
+    fetchData();
   };
 
-  if (!currentUser) {
-    return <Login onLogin={setCurrentUser} />;
-  }
+  if (!currentUser) return <Login onLogin={setCurrentUser} />;
 
-  const isStaff = currentUser.role === UserRole.STAFF;
-  const isAdmin = currentUser.role === UserRole.ADMIN;
-  const isManager = currentUser.role === UserRole.MANAGER || isAdmin;
+  const sqlSetup = `-- RUN THIS IN YOUR SUPABASE SQL EDITOR
+CREATE TABLE inventory (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  name TEXT NOT NULL,
+  category TEXT NOT NULL,
+  unit TEXT NOT NULL,
+  "purchasePrice" NUMERIC DEFAULT 0,
+  "minStockLevel" NUMERIC DEFAULT 0,
+  "currentStock" NUMERIC DEFAULT 0,
+  "expiryDate" DATE,
+  "supplierId" TEXT
+);
+
+CREATE TABLE transactions (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  "itemId" UUID REFERENCES inventory(id),
+  quantity NUMERIC NOT NULL,
+  type TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  date TIMESTAMPTZ DEFAULT now()
+);
+
+ALTER TABLE inventory DISABLE ROW LEVEL SECURITY;
+ALTER TABLE transactions DISABLE ROW LEVEL SECURITY;
+
+INSERT INTO inventory (name, category, unit, "purchasePrice", "minStockLevel", "currentStock")
+VALUES 
+('Basmati Rice', 'Dry Goods', 'kg', 350, 50, 120),
+('Chicken Breast', 'Meat & Poultry', 'kg', 650, 20, 15),
+('Cooking Oil', 'Cooking Oil', 'liters', 550, 10, 45),
+('Tomatoes', 'Vegetables', 'kg', 150, 15, 8);`;
 
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col md:flex-row">
-      {/* Sidebar */}
-      <aside className="w-full md:w-64 bg-slate-900 text-slate-300 flex flex-col h-screen sticky top-0">
-        <div className="p-6">
-          <h1 className="text-white text-2xl font-black tracking-tighter flex items-center">
+      <aside className="w-full md:w-64 bg-slate-900 text-slate-300 flex flex-col h-screen sticky top-0 border-r border-slate-800">
+        <div className="p-6 text-center border-b border-slate-800/50">
+          <h1 className="text-white text-2xl font-black tracking-tighter flex items-center justify-center">
             <i className="fas fa-utensils mr-3 text-blue-500"></i>
             RESTOSTOCK
           </h1>
         </div>
         
         <nav className="flex-1 px-4 py-4 space-y-1">
-          <button 
-            onClick={() => setActiveTab('dashboard')}
-            className={`w-full flex items-center space-x-3 px-4 py-3 rounded-lg transition-all ${activeTab === 'dashboard' ? 'bg-blue-600 text-white shadow-lg shadow-blue-900/50' : 'hover:bg-slate-800'}`}
-          >
+          <button onClick={() => setActiveTab('dashboard')} className={`w-full flex items-center space-x-3 px-4 py-3 rounded-xl transition-all ${activeTab === 'dashboard' ? 'bg-blue-600 text-white shadow-lg shadow-blue-500/30' : 'hover:bg-slate-800'}`}>
             <i className="fas fa-chart-line"></i>
             <span className="font-medium">Dashboard</span>
           </button>
-          
-          <button 
-            onClick={() => setActiveTab('inventory')}
-            className={`w-full flex items-center space-x-3 px-4 py-3 rounded-lg transition-all ${activeTab === 'inventory' ? 'bg-blue-600 text-white shadow-lg shadow-blue-900/50' : 'hover:bg-slate-800'}`}
-          >
+          <button onClick={() => setActiveTab('billing')} className={`w-full flex items-center space-x-3 px-4 py-3 rounded-xl transition-all ${activeTab === 'billing' ? 'bg-emerald-600 text-white shadow-lg shadow-emerald-500/30' : 'hover:bg-slate-800'}`}>
+            <i className="fas fa-cash-register"></i>
+            <span className="font-medium">Billing & POS</span>
+          </button>
+          <button onClick={() => setActiveTab('inventory')} className={`w-full flex items-center space-x-3 px-4 py-3 rounded-xl transition-all ${activeTab === 'inventory' ? 'bg-blue-600 text-white shadow-lg shadow-blue-500/30' : 'hover:bg-slate-800'}`}>
             <i className="fas fa-boxes"></i>
             <span className="font-medium">Inventory</span>
           </button>
-
-          {!isStaff && (
-            <button 
-              onClick={() => setActiveTab('recipes')}
-              className={`w-full flex items-center space-x-3 px-4 py-3 rounded-lg transition-all ${activeTab === 'recipes' ? 'bg-blue-600 text-white shadow-lg shadow-blue-900/50' : 'hover:bg-slate-800'}`}
-            >
-              <i className="fas fa-book-open"></i>
-              <span className="font-medium">Recipes & Sales</span>
-            </button>
-          )}
-
-          {isAdmin && (
-            <button 
-              onClick={() => setActiveTab('reports')}
-              className={`w-full flex items-center space-x-3 px-4 py-3 rounded-lg transition-all ${activeTab === 'reports' ? 'bg-blue-600 text-white shadow-lg shadow-blue-900/50' : 'hover:bg-slate-800'}`}
-            >
-              <i className="fas fa-file-invoice-dollar"></i>
-              <span className="font-medium">Admin Reports</span>
-            </button>
-          )}
+          <button onClick={() => setActiveTab('recipes')} className={`w-full flex items-center space-x-3 px-4 py-3 rounded-xl transition-all ${activeTab === 'recipes' ? 'bg-blue-600 text-white shadow-lg shadow-blue-500/30' : 'hover:bg-slate-800'}`}>
+            <i className="fas fa-book-open"></i>
+            <span className="font-medium">Recipes</span>
+          </button>
         </nav>
 
-        <div className="p-6 border-t border-slate-800 space-y-4">
-          <div className="flex items-center space-x-3">
-            <div className={`w-10 h-10 rounded-full flex items-center justify-center text-white font-bold ${isAdmin ? 'bg-indigo-600' : isManager ? 'bg-blue-600' : 'bg-slate-600'}`}>
-              {currentUser.name.charAt(0)}
-            </div>
-            <div className="flex-1 min-w-0">
-              <p className="text-sm font-bold text-white leading-none truncate">{currentUser.name}</p>
-              <p className="text-[10px] text-slate-500 mt-1 uppercase font-black tracking-widest">{currentUser.role}</p>
-            </div>
+        <div className="p-6 border-t border-slate-800">
+          <div className="mb-4 px-2">
+            <p className="text-[10px] uppercase font-black tracking-widest text-slate-500 mb-1">Active Profile</p>
+            <p className="text-sm font-bold text-white truncate">{currentUser.name}</p>
           </div>
-          <button 
-            onClick={() => setCurrentUser(null)}
-            className="w-full text-xs text-slate-500 hover:text-white flex items-center justify-center space-x-2 p-2 rounded hover:bg-slate-800 transition-colors border border-slate-800"
-          >
+          <button onClick={() => setCurrentUser(null)} className="w-full text-xs text-slate-400 hover:text-white flex items-center justify-center space-x-2 p-3 rounded-xl bg-slate-800/50 hover:bg-red-900/30 transition-all border border-slate-800 hover:border-red-900/50">
             <i className="fas fa-sign-out-alt"></i>
             <span>Logout</span>
           </button>
         </div>
       </aside>
 
-      {/* Main Content */}
       <main className="flex-1 overflow-y-auto min-h-screen p-4 md:p-8">
-        <header className="flex flex-col md:flex-row justify-between items-start md:items-center mb-8 gap-4">
-          <div>
-            <h2 className="text-3xl font-black text-slate-900 capitalize tracking-tight">{activeTab}</h2>
-            <p className="text-slate-500 font-medium">Session Active: <span className="text-blue-600">{currentUser.role} Control</span></p>
+        {isMissingTables ? (
+          <div className="max-w-3xl mx-auto mt-10 p-8 bg-white rounded-3xl shadow-xl border border-red-100">
+             <div className="flex items-center space-x-3 mb-4 text-red-600">
+                <i className="fas fa-database fa-2x"></i>
+                <h2 className="text-2xl font-black">Database Setup Required</h2>
+             </div>
+             <p className="text-slate-500 mb-6">Please run this SQL script in your Supabase dashboard to create the necessary tables.</p>
+             <pre className="bg-slate-900 text-blue-400 p-4 rounded-xl text-xs mb-6 overflow-x-auto font-mono">{sqlSetup}</pre>
+             <button onClick={fetchData} className="w-full bg-blue-600 hover:bg-blue-700 text-white py-4 rounded-xl font-bold transition-all shadow-lg shadow-blue-500/20">
+               Check Tables Again
+             </button>
           </div>
-          <div className="flex items-center space-x-4 bg-white p-2 px-4 rounded-xl shadow-sm border border-slate-100">
-            <span className="text-sm font-bold text-slate-600">
-              {new Date().toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })}
-            </span>
+        ) : (
+          <div className="max-w-7xl mx-auto">
+            {activeTab === 'dashboard' && <Dashboard inventory={inventory} transactions={transactions} userRole={currentUser.role} />}
+            {activeTab === 'inventory' && <InventoryList items={inventory} userRole={currentUser.role} onUpdateStock={handleUpdateStock} onAddItem={handleAddItem} />}
+            {activeTab === 'billing' && <BillingSystem menu={menu} inventory={inventory} onCompleteSale={handleCompleteSale} />}
+            {activeTab === 'recipes' && <RecipeManager menu={menu} inventory={inventory} onSale={() => setActiveTab('billing')} />}
           </div>
-        </header>
-
-        <div className="max-w-7xl mx-auto">
-          {activeTab === 'dashboard' && <Dashboard inventory={inventory} transactions={transactions} userRole={currentUser.role} />}
-          {activeTab === 'inventory' && (
-            <InventoryList 
-              items={inventory} 
-              userRole={currentUser.role}
-              onUpdateStock={handleUpdateStock} 
-              onAddItem={handleAddItem}
-            />
-          )}
-          {activeTab === 'recipes' && !isStaff && (
-            <RecipeManager 
-              menu={menu} 
-              inventory={inventory} 
-              onSale={handleSale}
-            />
-          )}
-          {activeTab === 'reports' && isAdmin && (
-            <div className="bg-white p-12 rounded-2xl shadow-sm border border-slate-100 text-center">
-              <div className="bg-indigo-50 w-20 h-20 rounded-full flex items-center justify-center mx-auto mb-4 text-indigo-500">
-                <i className="fas fa-shield-alt fa-3x"></i>
-              </div>
-              <h3 className="text-xl font-bold text-slate-800">Admin Control Panel</h3>
-              <p className="text-slate-500 mt-2 max-w-sm mx-auto">
-                Full branch analytics and sensitive cost distribution reports are restricted to your level.
-              </p>
-              <div className="mt-8 grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div className="p-4 bg-slate-50 rounded-xl border border-slate-100 text-left">
-                  <p className="text-xs font-bold text-slate-400 uppercase tracking-widest mb-1">User Management</p>
-                  <p className="text-slate-700 font-bold underline cursor-pointer hover:text-blue-600 transition-colors">Manage Staff Access →</p>
-                </div>
-                <div className="p-4 bg-slate-50 rounded-xl border border-slate-100 text-left">
-                  <p className="text-xs font-bold text-slate-400 uppercase tracking-widest mb-1">Audit Logs</p>
-                  <p className="text-slate-700 font-bold underline cursor-pointer hover:text-blue-600 transition-colors">View System Activity →</p>
-                </div>
-              </div>
-            </div>
-          )}
-        </div>
+        )}
       </main>
     </div>
   );

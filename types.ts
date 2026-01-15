@@ -17,14 +17,6 @@ export enum Unit {
   PCS = 'pieces'
 }
 
-export interface Supplier {
-  id: string;
-  name: string;
-  contact: string;
-  email: string;
-  category: string;
-}
-
 export interface InventoryItem {
   id: string;
   name: string;
@@ -47,6 +39,17 @@ export interface MenuItem {
   name: string;
   price: number;
   ingredients: RecipeIngredient[];
+  category?: string;
+}
+
+export interface Sale {
+  id: string;
+  items: { menuItemId: string; quantity: number; price: number; name: string }[];
+  subtotal: number;
+  tax: number;
+  total: number;
+  timestamp: string;
+  paymentMethod: 'Cash' | 'Card';
 }
 
 export interface Transaction {

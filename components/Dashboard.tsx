@@ -34,8 +34,8 @@ const Dashboard: React.FC<DashboardProps> = ({ inventory, transactions, userRole
             <i className="fas fa-boxes fa-lg"></i>
           </div>
           <div>
-            <p className="text-sm text-slate-500 font-medium">{isStaff ? 'Items in Stock' : 'Inventory Value'}</p>
-            <h3 className="text-2xl font-bold">{isStaff ? inventory.length : `$${totalValue.toFixed(2)}`}</h3>
+            <p className="text-sm text-slate-500 font-medium">{isStaff ? 'Items in Stock' : 'Inv. Value (PKR)'}</p>
+            <h3 className="text-2xl font-bold">{isStaff ? inventory.length : `Rs. ${totalValue.toLocaleString()}`}</h3>
           </div>
         </div>
         
@@ -65,8 +65,8 @@ const Dashboard: React.FC<DashboardProps> = ({ inventory, transactions, userRole
               <i className="fas fa-trash-alt fa-lg"></i>
             </div>
             <div>
-              <p className="text-sm text-slate-500 font-medium">Waste (Monthly)</p>
-              <h3 className="text-2xl font-bold">${recentWastage.toFixed(2)}</h3>
+              <p className="text-sm text-slate-500 font-medium">Loss (Monthly)</p>
+              <h3 className="text-2xl font-bold">Rs. {recentWastage.toLocaleString()}</h3>
             </div>
           </div>
         )}
@@ -107,7 +107,7 @@ const Dashboard: React.FC<DashboardProps> = ({ inventory, transactions, userRole
             {lowStockItems.length === 0 && expiringSoon.length === 0 && (
               <div className="flex flex-col items-center justify-center py-10 text-slate-300">
                 <i className="fas fa-check-circle fa-3x mb-2"></i>
-                <p>All stock levels are optimal</p>
+                <p>Stock levels are optimal</p>
               </div>
             )}
             {lowStockItems.map(item => (
@@ -118,17 +118,6 @@ const Dashboard: React.FC<DashboardProps> = ({ inventory, transactions, userRole
                 </div>
                 <span className="text-xs font-black text-red-700 bg-white px-2 py-1 rounded-lg border border-red-100">
                   {item.currentStock} / {item.minStockLevel} {item.unit}
-                </span>
-              </div>
-            ))}
-            {expiringSoon.map(item => (
-              <div key={`exp-${item.id}`} className="flex items-center justify-between p-3 bg-amber-50 rounded-xl border border-amber-100">
-                <div className="flex items-center space-x-3 text-amber-900">
-                  <i className="fas fa-hourglass-half animate-spin-slow"></i>
-                  <span className="font-bold">{item.name}</span>
-                </div>
-                <span className="text-xs font-black text-amber-700 bg-white px-2 py-1 rounded-lg border border-amber-100">
-                  Expires: {item.expiryDate}
                 </span>
               </div>
             ))}
